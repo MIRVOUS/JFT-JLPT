@@ -5,33 +5,39 @@ import kotlinx.coroutines.withContext
 /** Offline-first seeding. Room adalah single source of truth; seeding hanya jalan sekali saat tabel kosong. */
 object Seeder {
  suspend fun seedIfEmpty(db: AppDatabase) = withContext(Dispatchers.IO) {
-  if (db.vocab().count() > 0) return@withContext
+  // Per-tabel: setiap tabel diisi hanya jika masih kosong. Jika satu langkah gagal di tengah,
+  // peluncuran berikutnya otomatis melengkapi tabel yang masih kosong (self-healing),
+  // jadi aplikasi tidak akan pernah tampil kosong permanen.
   val jftVocab = buildJftVocab()
   val jlptVocab = jftVocab.take(800).mapIndexed { i, v -> v.copy(id = 0, track = "JLPT", level = "N5", lesson = (i % 50) + 1) }
-  db.vocab().insertAll(jftVocab + jlptVocab)
+  if (db.vocab().count() == 0) db.vocab().insertAll(jftVocab + jlptVocab)
   val kanji = buildKanji()
-  db.kanji().insertAll(kanji)
-  val grammar = SeedData.grammarLines.mapIndexed { i, line ->
-   val p = line.split(";")
-   Grammar(track = "JFT", level = if (i < 40) "A1" else if (i < 80) "A2.1" else "A2.2", lesson = (i % 54) + 1,
-    pattern = p[0], formula = p[1], exampleJp = p[2], exampleRomaji = p[3], exampleId = p[4], commonMistake = p[5])
+  if (db.kanji().count() == 0) db.kanji().insertAll(kanji)
+  if (db.grammar().count() == 0) {
+   val grammar = SeedData.grammarLines.mapIndexed { i, line ->
+    val p = line.split(";")
+    Grammar(track = "JFT", level = if (i < 40) "A1" else if (i < 80) "A2.1" else "A2.2", lesson = (i % 54) + 1,
+     pattern = p[0], formula = p[1], exampleJp = p[2], exampleRomaji = p[3], exampleId = p[4], commonMistake = p[5])
+   }
+   val jlptGrammar = SeedData.grammarLines.take(80).mapIndexed { i, line ->
+    val p = line.split(";")
+    Grammar(track = "JLPT", level = "N5", lesson = (i % 50) + 1, pattern = p[0], formula = p[1], exampleJp = p[2], exampleRomaji = p[3], exampleId = p[4], commonMistake = p[5])
+   }
+   // N4-N1: skema sama, pola lanjutan terdaftar sebagai level terpisah agar siap diisi impor JSON tanpa ubah kode
+   val upperGrammar = listOf("N4","N3","N2","N1").flatMap { lvl -> SeedData.grammarLines.take(20).mapIndexed { i, line ->
+    val p = line.split(";"); Grammar(track="JLPT", level=lvl, lesson=(i%20)+1, pattern=p[0], formula=p[1], exampleJp=p[2], exampleRomaji=p[3], exampleId=p[4], commonMistake=p[5]) } }
+   db.grammar().insertAll(grammar + jlptGrammar + upperGrammar)
   }
-  val jlptGrammar = SeedData.grammarLines.take(80).mapIndexed { i, line ->
-   val p = line.split(";")
-   Grammar(track = "JLPT", level = "N5", lesson = (i % 50) + 1, pattern = p[0], formula = p[1], exampleJp = p[2], exampleRomaji = p[3], exampleId = p[4], commonMistake = p[5])
+  if (db.cando().count() == 0) db.cando().insertAll(buildCanDos())
+  if (db.dialogue().count() == 0) db.dialogue().insertAll(buildDialogues(jftVocab))
+  if (db.srs().count() == 0) {
+   // Buat kartu SRS untuk semua kosakata & kanji (due sekarang agar antrean terisi)
+   val now = System.currentTimeMillis()
+   val srs = mutableListOf<SrsCard>()
+   (jftVocab + jlptVocab).forEachIndexed { i, v -> srs += SrsCard(itemType = "vocab", itemId = i + 1, track = v.track, dueEpoch = now) }
+   kanji.forEachIndexed { i, k -> srs += SrsCard(itemType = "kanji", itemId = i + 1, track = k.track, dueEpoch = now) }
+   db.srs().insertAll(srs)
   }
-  // N4-N1: skema sama, pola lanjutan terdaftar sebagai level terpisah agar siap diisi impor JSON tanpa ubah kode
-  val upperGrammar = listOf("N4","N3","N2","N1").flatMap { lvl -> SeedData.grammarLines.take(20).mapIndexed { i, line ->
-   val p = line.split(";"); Grammar(track="JLPT", level=lvl, lesson=(i%20)+1, pattern=p[0], formula=p[1], exampleJp=p[2], exampleRomaji=p[3], exampleId=p[4], commonMistake=p[5]) } }
-  db.grammar().insertAll(grammar + jlptGrammar + upperGrammar)
-  db.cando().insertAll(buildCanDos())
-  db.dialogue().insertAll(buildDialogues(jftVocab))
-  // Buat kartu SRS untuk semua kosakata & kanji (due sekarang agar antrean terisi)
-  val now = System.currentTimeMillis()
-  val srs = mutableListOf<SrsCard>()
-  (jftVocab + jlptVocab).forEachIndexed { i, v -> srs += SrsCard(itemType = "vocab", itemId = i + 1, track = v.track, dueEpoch = now) }
-  kanji.forEachIndexed { i, k -> srs += SrsCard(itemType = "kanji", itemId = i + 1, track = k.track, dueEpoch = now) }
-  db.srs().insertAll(srs)
  }
  private fun levelForLesson(lesson:Int) = if (lesson<=18) "A1" else if (lesson<=36) "A2.1" else "A2.2"
  private fun buildJftVocab(): List<Vocab> {
@@ -57,7 +63,8 @@ object Seeder {
   val dates = listOf("ついたち","ふつか","みっか","よっか","いつか","むいか","なのか","ようか","ここのか","とおか","じゅういちにち","じゅうににち","じゅうさんにち","じゅうよっか","じゅうごにち","じゅうろくにち","じゅうしちにち","じゅうはちにち","じゅうくにち","はつか","にじゅういちにち","にじゅうににち","にじゅうさんにち","にじゅうよっか","にじゅうごにち","にじゅうろくにち","にじゅうしちにち","にじゅうはちにち","にじゅうくにち","さんじゅうにち","さんじゅういちにち")
   dates.forEachIndexed { i,kana -> add("${i+1}日",kana,"tanggal ${i+1}","tanggal ${i+1}","Time/Numbers/Counters",1) }
   val months = listOf("いちがつ","にがつ","さんがつ","しがつ","ごがつ","ろくがつ","しちがつ","はちがつ","くがつ","じゅうがつ","じゅういちがつ","じゅうにがつ")
-  months.forEachIndexed { i,kana -> add("${onesJp[i+1]}月",kana,"bulan ${i+1}","bulan ${i+1}","Time/Numbers/Counters",1) }
+  val monthJp = listOf("一","二","三","四","五","六","七","八","九","十","十一","十二")
+  months.forEachIndexed { i,kana -> add("${monthJp[i]}月",kana,"bulan ${i+1}","bulan ${i+1}","Time/Numbers/Counters",1) }
   val week = listOf("月曜日|げつようび|Senin","火曜日|かようび|Selasa","水曜日|すいようび|Rabu","木曜日|もくようび|Kamis","金曜日|きんようび|Jumat","土曜日|どようび|Sabtu","日曜日|にちようび|Minggu")
   week.forEach { val p=it.split("|"); add(p[0],p[1],p[1],"hari ${p[2]}","Time/Numbers/Counters",1) }
   // Jam & menit
