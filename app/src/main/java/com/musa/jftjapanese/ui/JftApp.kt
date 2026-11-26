@@ -3,6 +3,8 @@ import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -158,7 +160,7 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
  val vocabAll by vm.vocabAll.collectAsState()
  var selected by remember{ mutableStateOf<Kanji?>(null) }
  val sel = selected
- if(sel!=null){ Column(Modifier.verticalScrollRemember()){
+ if(sel!=null){ Column(Modifier.verticalScroll(rememberScrollState())){
    Button(onClick={ selected=null }){ Text("Kembali ke daftar kanji") }
    Text(sel.character, fontSize=84.sp, fontWeight=FontWeight.Bold); Text("Arti: ${sel.meaningId}", style=MaterialTheme.typography.titleMedium)
    Text("On'yomi: ${sel.onYomi}"); Text("Kun'yomi: ${sel.kunYomi}"); Text("Radikal: ${sel.radicals}"); Text("Jumlah goresan: ${if(sel.strokeCount==0) "lihat SVG KanjiVG" else sel.strokeCount.toString()}")
@@ -174,7 +176,6 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
    Text(k.character, fontSize=36.sp, fontWeight=FontWeight.Bold); Column{ Text(k.meaningId, fontWeight=FontWeight.Bold); Text("On: ${k.onYomi} • Kun: ${k.kunYomi} • ${k.level} Pelajaran ${k.lesson}") } } } }
  }
 }
-fun Modifier.verticalScrollRemember(): Modifier = this.then(androidx.compose.foundation.verticalScroll(androidx.compose.foundation.rememberScrollState()))
 @Composable fun GrammarSection(vm:AppViewModel){
  val settings by vm.settings.collectAsState()
  val list = if(settings.track=="JFT") vm.grammarJft.collectAsState().value else vm.grammarJlpt.collectAsState().value
