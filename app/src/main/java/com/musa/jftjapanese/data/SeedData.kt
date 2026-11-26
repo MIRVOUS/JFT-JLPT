@@ -57,7 +57,8 @@ object SeedData {
   "Hubungan dengan Tetangga|People/Interaction|Saya bisa berbicara sopan dengan tetangga dan rekan",
   "Memberi Saran|Appearance/Degree|Saya bisa memberi saran dan pendapat dengan alasan",
   "Pengalaman Kerja|Working|Saya bisa menceritakan pengalaman dan kesulitan di tempat kerja",
-  "Target Berikutnya|People/Interaction|Saya bisa menjelaskan target belajar dan pekerjaan berikutnya"
+  "Target Berikutnya|People/Interaction|Saya bisa menjelaskan target belajar dan pekerjaan berikutnya",
+  "Menangani Keluhan Sederhana|Working|Saya bisa menerima keluhan sederhana dan meneruskannya ke atasan"
  ).map{ val p=it.split("|"); Triple(p[0],p[1],p[2]) }
 
  // Format: Jepang;kana;romaji;arti;deck
