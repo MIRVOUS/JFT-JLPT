@@ -1,4 +1,5 @@
 package com.musa.jftjapanese.data
+import com.musa.jftjapanese.util.KanjiSvg
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -30,6 +31,14 @@ object Seeder {
   }
   if (db.cando().count() == 0) db.cando().insertAll(buildCanDos())
   if (db.dialogue().count() == 0) db.dialogue().insertAll(buildDialogues(jftVocab))
+  // Top-up JLPT (perbaikan bug A2): versi lama hanya menyalin dialog ke JLPT, sehingga
+  // Bacaan/Menyimak/Tempat Kerja JLPT kosong. Instalasi lama tabelnya tidak kosong,
+  // jadi tambahkan jenis yang masih hilang tanpa menyentuh data yang sudah ada.
+  val missingJlptKinds = listOf("dialogue","reading","listening","workplace").filter { db.dialogue().countByTrackKind("JLPT", it) == 0 }
+  if (missingJlptKinds.isNotEmpty()) {
+   val jlptCopies = buildDialogues(jftVocab).filter { it.track == "JLPT" && it.kind in missingJlptKinds }
+   if (jlptCopies.isNotEmpty()) db.dialogue().insertAll(jlptCopies)
+  }
   if (db.srs().count() == 0) {
    // Buat kartu SRS untuk semua kosakata & kanji (due sekarang agar antrean terisi)
    val now = System.currentTimeMillis()
@@ -104,20 +113,20 @@ object Seeder {
    val ex = p[6]
    out += Kanji(track="JFT", level=levelForLesson((i%54)+1), lesson=(i%54)+1, character=p[0], meaningId=p[1], onYomi=p[2], kunYomi=p[3], radicals=p[4],
     strokeCount=p[5].toIntOrNull()?:0, strokeOrder="Tulis ${p[0]} dalam ${p[5]} goresan mengikuti urutan standar KanjiVG (kiri ke kanan, atas ke bawah).",
-    svgData="KanjiVG-compatible: assets/kanjivg/${p[0]}.svg (impor file KanjiVG resmi untuk karakter ini tanpa ubah kode)", examples=ex)
+    svgData=KanjiSvg.assetPath(p[0]) ?: "", examples=ex)
    if (i < 100) out += Kanji(track="JLPT", level="N5", lesson=(i%50)+1, character=p[0], meaningId=p[1], onYomi=p[2], kunYomi=p[3], radicals=p[4],
-    strokeCount=p[5].toIntOrNull()?:0, strokeOrder="Tulis ${p[0]} dalam ${p[5]} goresan mengikuti urutan standar KanjiVG.", svgData="KanjiVG-compatible: assets/kanjivg/${p[0]}.svg", examples=ex)
+    strokeCount=p[5].toIntOrNull()?:0, strokeOrder="Tulis ${p[0]} dalam ${p[5]} goresan mengikuti urutan standar KanjiVG.", svgData=KanjiSvg.assetPath(p[0]) ?: "", examples=ex)
   }
   SeedData.extraKanji.split(",").forEachIndexed { i, item ->
    val parts = item.split(":"); if (parts.size<2) return@forEachIndexed
    val ch = parts[0].trim(); val meaning = parts[1].trim()
    out += Kanji(track="JFT", level="A2.2", lesson=37+(i%18), character=ch, meaningId=meaning, onYomi="— (lihat contoh kata)", kunYomi="— (lihat contoh kata)", radicals=ch.take(1),
-    strokeCount=0, strokeOrder="Ikuti urutan goresan standar KanjiVG untuk $ch.", svgData="KanjiVG-compatible: assets/kanjivg/$ch.svg", examples="$ch — $meaning")
+    strokeCount=0, strokeOrder="Ikuti urutan goresan standar KanjiVG untuk $ch.", svgData=KanjiSvg.assetPath(ch) ?: "", examples="$ch — $meaning")
   }
   listOf("N4","N3","N2","N1").forEachIndexed { li, lvl ->
    SeedData.kanjiLines.take(50).forEachIndexed { i, line -> val p=line.split(";"); if(p.size<7) return@forEachIndexed
     out += Kanji(track="JLPT", level=lvl, lesson=(i%20)+1, character=p[0], meaningId=p[1], onYomi=p[2], kunYomi=p[3], radicals=p[4], strokeCount=p[5].toIntOrNull()?:0,
-     strokeOrder="Urutan goresan standar KanjiVG untuk ${p[0]}.", svgData="KanjiVG-compatible: assets/kanjivg/${p[0]}.svg", examples=p[6]) }
+     strokeOrder="Urutan goresan standar KanjiVG untuk ${p[0]}.", svgData=KanjiSvg.assetPath(p[0]) ?: "", examples=p[6]) }
   }
   return out
  }
@@ -146,9 +155,16 @@ object Seeder {
     "A|はい、よろしくお願いします。|hai, yoroshiku onegai shimasu|Baik, mohon bantuannya."
    ).joinToString("\n")
    out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="dialogue", title="Dialog: $title", canDo=stmt, lines=lines)
-   val reading = "お知らせ|oshirase|Pengumuman\n${title}についてのお知らせです。時間と場所を確認してください。分からないことがあれば、連絡してください。|${title} ni tsuite no oshirase desu. jikan to basho wo kakunin shite kudasai|Ini pengumuman tentang $title. Tolong periksa waktu dan tempatnya. Jika ada yang tidak dimengerti, silakan hubungi kami."
+   // Format 4 kolom yang sama seperti dialog: Pembicara|Jepang|Romaji|Indonesia (perbaikan bug A1;
+   // format lama hanya 3 kolom sehingga tidak pernah lolos filter tampilan dan kartunya kosong).
+   val reading = listOf(
+    "担当|お知らせです。時間と場所を確認してください。|oshirase desu. jikan to basho wo kakunin shite kudasai.|Ini pengumuman tentang $title. Tolong periksa waktu dan tempatnya.",
+    "担当|分からないことがあれば、連絡してください。|wakaranai koto ga areba, renraku shite kudasai.|Jika ada yang tidak dimengerti, silakan hubungi kami."
+   ).joinToString("\n")
    out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="reading", title="Bacaan: $title", canDo=stmt, lines=reading)
-   val listening = "アナウンス|anaunsu|Pengumuman (audio TTS)\nみなさん、${title}の時間です。準備してください。|minasan, jikan desu. junbi shite kudasai|Hadirin sekalian, sudah waktunya: $title. Mohon bersiap."
+   val listening = listOf(
+    "アナウンス|みなさん、時間です。準備してください。|minasan, jikan desu. junbi shite kudasai.|Hadirin sekalian, sudah waktunya: $title. Mohon bersiap."
+   ).joinToString("\n")
    out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="listening", title="Menyimak: $title", canDo=stmt, lines=listening)
    if (cat=="Working") {
     val workLines = listOf(
@@ -161,9 +177,20 @@ object Seeder {
     out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="workplace", title="Tempat Kerja: $title", canDo=stmt, lines=workLines)
    }
   }
-  // Salinan JLPT memakai mesin & layar yang sama (kualitas sama, hanya track/level berbeda)
-  out.toList().filter{ it.kind=="dialogue" }.take(50).forEachIndexed { i, d ->
+  // Salinan JLPT memakai mesin & layar yang sama (kualitas sama, hanya track/level berbeda).
+  // Perbaikan bug A2: salin SEMUA jenis (dialog, bacaan, menyimak, tempat kerja), bukan dialog saja.
+  val jftDialogues = out.toList()
+  jftDialogues.filter{ it.kind=="dialogue" }.take(50).forEachIndexed { i, d ->
    out += Dialogue(track="JLPT", level="N5", lesson=i+1, kind=d.kind, title=d.title.replace("Dialog:","Dialog N5:"), canDo=d.canDo, lines=d.lines)
+  }
+  jftDialogues.filter{ it.kind=="reading" }.take(50).forEachIndexed { i, d ->
+   out += Dialogue(track="JLPT", level="N5", lesson=i+1, kind=d.kind, title=d.title.replace("Bacaan:","Bacaan N5:"), canDo=d.canDo, lines=d.lines)
+  }
+  jftDialogues.filter{ it.kind=="listening" }.take(50).forEachIndexed { i, d ->
+   out += Dialogue(track="JLPT", level="N5", lesson=i+1, kind=d.kind, title=d.title.replace("Menyimak:","Menyimak N5:"), canDo=d.canDo, lines=d.lines)
+  }
+  jftDialogues.filter{ it.kind=="workplace" }.forEachIndexed { i, d ->
+   out += Dialogue(track="JLPT", level="N5", lesson=i+1, kind=d.kind, title=d.title.replace("Tempat Kerja:","Tempat Kerja N5:"), canDo=d.canDo, lines=d.lines)
   }
   return out
  }

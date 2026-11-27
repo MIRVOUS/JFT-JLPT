@@ -26,15 +26,20 @@ class AppViewModel(app: Application): AndroidViewModel(app){
  val results: StateFlow<List<Result>> = repo.results.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
  fun dueCount(now:Long=System.currentTimeMillis()) = srsAll.value.count{ it.dueEpoch<=now }
  fun reviewVocab(v: Vocab, grade: Grade){ viewModelScope.launch {
-  val trackCards = srsAll.value.filter{ it.itemType=="vocab" && it.track==v.track }
-  // itemId SRS dibuat berurutan mengikuti urutan insert kosakata per gabungan track; cari kartu terdekat yang belum direview hari ini sebagai pendekatan stabil:
-  val card = srsAll.value.firstOrNull{ it.itemType=="vocab" && it.track==v.track && it.reps==0 } ?: trackCards.firstOrNull() ?: return@launch
+  // Perbaikan bug A4: nilai kartu SRS milik kosakata yang benar-benar sedang ditampilkan
+  // (itemId == id kosakata itu), bukan kartu pertama yang belum direview.
+  // Jika kartu belum ada (mis. kosakata hasil impor), buat kartunya lebih dulu.
+  val existing = srsAll.value.firstOrNull{ it.itemType=="vocab" && it.itemId==v.id }
+  val card = existing ?: run {
+   val newId = repo.insertSrs(SrsCard(itemType="vocab", itemId=v.id, track=v.track, dueEpoch=System.currentTimeMillis()))
+   SrsCard(id=newId.toInt(), itemType="vocab", itemId=v.id, track=v.track)
+  }
   repo.updateSrs(Fsrs.review(card.copy(), grade)); store.touchStreak()
  } }
  fun reviewCard(card:SrsCard, grade:Grade){ viewModelScope.launch { repo.updateSrs(Fsrs.review(card.copy(), grade)); store.touchStreak() } }
  fun saveResult(type:String, track:String, score:Int, max:Int, detail:String){ viewModelScope.launch { repo.addResult(Result(type=type,track=track,score=score,maxScore=max,detail=detail)); store.touchStreak() } }
  fun toggleCanDo(c:CanDo){ viewModelScope.launch { repo.toggleCanDo(c) } }
- fun search(q:String): Flow<List<Vocab>> = if(q.isBlank()) flowOf(emptyList()) else repo.search(q.trim()+"*")
+ fun search(q:String): Flow<List<Vocab>> = if(q.isBlank()) flowOf(emptyList()) else repo.search(q)
  suspend fun exportJson(): String {
   val arr = JSONArray()
   results.value.forEach { r -> arr.put(org.json.JSONObject().put("type","result").put("kind",r.type).put("track",r.track).put("score",r.score).put("maxScore",r.maxScore).put("date",r.dateEpoch).put("detail",r.detail)) }

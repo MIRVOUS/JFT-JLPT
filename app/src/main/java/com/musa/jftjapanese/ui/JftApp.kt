@@ -2,6 +2,7 @@ package com.musa.jftjapanese.ui
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,14 +24,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.musa.jftjapanese.data.*
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import com.musa.jftjapanese.util.Grade
+import com.musa.jftjapanese.util.KanjiSvg
 import com.musa.jftjapanese.util.TtsManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 enum class Tab{ HOME, LEARN, QUIZ, MOCK, SEARCH, SETTINGS }
-enum class LearnMode{ KANA, FLASH, KANJI, GRAMMAR, DIALOGUE, WORKPLACE, READING, LISTENING }
+enum class LearnMode{ SRS, KANA, FLASH, KANJI, GRAMMAR, DIALOGUE, WORKPLACE, READING, LISTENING }
 
 @Composable fun JftAppRoot(vm: AppViewModel = viewModel()){
  val settings by vm.settings.collectAsState()
@@ -100,10 +107,10 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
  var mode by remember{ mutableStateOf(LearnMode.FLASH) }
  Column(Modifier.fillMaxSize().padding(12.dp)){
   LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)){ items(LearnMode.values().toList()){ m ->
-   FilterChip(selected = mode==m, onClick = { mode=m }, label = { Text(when(m){LearnMode.KANA->"Kana";LearnMode.FLASH->"Kartu";LearnMode.KANJI->"Kanji";LearnMode.GRAMMAR->"Tata Bahasa";LearnMode.DIALOGUE->"Dialog";LearnMode.WORKPLACE->"Tempat Kerja";LearnMode.READING->"Bacaan";LearnMode.LISTENING->"Menyimak"}) })
+   FilterChip(selected = mode==m, onClick = { mode=m }, label = { Text(when(m){LearnMode.SRS->"SRS Jatuh Tempo";LearnMode.KANA->"Kana";LearnMode.FLASH->"Kartu";LearnMode.KANJI->"Kanji";LearnMode.GRAMMAR->"Tata Bahasa";LearnMode.DIALOGUE->"Dialog";LearnMode.WORKPLACE->"Tempat Kerja";LearnMode.READING->"Bacaan";LearnMode.LISTENING->"Menyimak"}) })
   } }
   Spacer(Modifier.height(8.dp))
-  when(mode){ LearnMode.KANA->KanaTrainer(tts, settings); LearnMode.FLASH->Flashcards(vm, settings, tts)
+  when(mode){ LearnMode.SRS->SrsReviewScreen(vm, settings); LearnMode.KANA->KanaTrainer(tts, settings); LearnMode.FLASH->Flashcards(vm, settings, tts)
    LearnMode.KANJI->KanjiSection(vm, settings, tts); LearnMode.GRAMMAR->GrammarSection(vm)
    LearnMode.DIALOGUE->DialogueSection(vm, settings, tts, "dialogue"); LearnMode.WORKPLACE->DialogueSection(vm, settings, tts, "workplace")
    LearnMode.READING->DialogueSection(vm, settings, tts, "reading"); LearnMode.LISTENING->DialogueSection(vm, settings, tts, "listening") }
@@ -163,8 +170,8 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
  if(sel!=null){ Column(Modifier.verticalScroll(rememberScrollState())){
    Button(onClick={ selected=null }){ Text("Kembali ke daftar kanji") }
    Text(sel.character, fontSize=84.sp, fontWeight=FontWeight.Bold); Text("Arti: ${sel.meaningId}", style=MaterialTheme.typography.titleMedium)
-   Text("On'yomi: ${sel.onYomi}"); Text("Kun'yomi: ${sel.kunYomi}"); Text("Radikal: ${sel.radicals}"); Text("Jumlah goresan: ${if(sel.strokeCount==0) "lihat SVG KanjiVG" else sel.strokeCount.toString()}")
-   Text("Urutan goresan (KanjiVG): ${sel.strokeOrder}"); Text("Berkas SVG: ${sel.svgData}")
+   Text("On'yomi: ${sel.onYomi}"); Text("Kun'yomi: ${sel.kunYomi}"); Text("Radikal: ${sel.radicals}")
+   KanjiStrokeViewer(sel)
    Text("Contoh kata:", fontWeight=FontWeight.Bold); Text(sel.examples)
    Text("Kosakata yang memakai kanji ini:", fontWeight=FontWeight.Bold)
    vocabAll.filter{ it.japanese.contains(sel.character.take(1)) }.take(8).forEach{ v -> Text("• ${v.japanese} (${v.kana}) — ${v.meaningId}") }
@@ -188,6 +195,20 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
   } } }
  }
 }
+
+data class DialogueLine(val speaker:String, val japanese:String, val romaji:String, val indonesian:String)
+/** Parser baris dialog (perbaikan bug A1). Format baku 4 kolom: Pembicara|Jepang|Romaji|Indonesia.
+ *  Data lama bacaan/menyimak hanya 3 kolom (Jepang|Romaji|Indonesia) dan dulu dibuang diam-diam
+ *  oleh filter p.size>=4 sehingga kartunya tampil kosong; sekarang kedua format ditampilkan. */
+fun parseDialogueLine(line:String): DialogueLine? {
+ val p = line.split("|")
+ return when {
+  p.size>=4 -> DialogueLine(p[0].trim(), p[1].trim(), p[2].trim(), p[3].trim())
+  p.size==3 -> DialogueLine("", p[0].trim(), p[1].trim(), p[2].trim())
+  p.size==2 -> DialogueLine("", p[0].trim(), "", p[1].trim())
+  else -> null
+ }
+}
 @Composable fun DialogueSection(vm:AppViewModel, settings:Settings, tts:TtsManager, kind:String){
  val src = if(settings.track=="JFT") vm.dialoguesJft.collectAsState().value else vm.dialoguesJlpt.collectAsState().value
  val list = src.filter{ it.kind==kind }
@@ -197,8 +218,11 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
   item{ Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){ Text("Kecepatan TTS:"); FilterChip(selected=speed==0.7f, onClick={speed=0.7f}, label={Text("0.7x")}); FilterChip(selected=speed==1.0f, onClick={speed=1.0f}, label={Text("1x")}) } }
   items(list){ d -> Card(Modifier.fillMaxWidth()){ Column(Modifier.padding(12.dp), verticalArrangement=Arrangement.spacedBy(6.dp)){
    Text(d.title, fontWeight=FontWeight.Bold, fontSize=22.sp); Text("Can-do: ${d.canDo}")
-   d.lines.lines().forEach{ line -> val p=line.split("|"); if(p.size>=4){ Text("${p[0]}: ${p[1]}"); if(settings.showRomaji) Text(p[2]); Text(p[3]) } }
-   Button(onClick={ d.lines.lines().forEach{ line -> val p=line.split("|"); if(p.size>=2) tts.speak(p[1], speed) } }){ Icon(Icons.Default.PlayArrow,null); Text("Putar dengan TTS (ja-JP)") }
+   d.lines.lines().mapNotNull{ parseDialogueLine(it) }.forEach{ dl ->
+    Text(if(dl.speaker.isNotBlank()) "${dl.speaker}: ${dl.japanese}" else dl.japanese)
+    if(settings.showRomaji && dl.romaji.isNotBlank()) Text(dl.romaji)
+    if(dl.indonesian.isNotBlank()) Text(dl.indonesian) }
+   Button(onClick={ tts.speakLines(d.lines.lines().mapNotNull{ parseDialogueLine(it)?.japanese }, speed) }){ Icon(Icons.Default.PlayArrow,null); Text("Putar dengan TTS (ja-JP)") }
   } } }
  }
 }
@@ -331,5 +355,115 @@ fun buildGrammarQuestions(pool:List<Grammar>, count:Int, seed:Int): List<QuizQ> 
   if(msg.isNotBlank()) item{ Text(msg) }
   item{ Text("Pengingat harian dijadwalkan otomatis dengan WorkManager. Database Room tidak pernah dihapus saat update aplikasi — pembaruan memakai migrasi.") }
   item{ Text("Sumber struktur data: JMdict / KANJIDIC2 / KanjiVG (struktur terbuka), urutan tata bahasa ala Tae Kim, topik Irodori. Bukan daftar resmi JLPT/JFT.") }
+ }
+}
+
+/**
+ * Layar antrean SRS (perbaikan bug A5). Sebelumnya antrean jatuh tempo tidak dipakai layar
+ * mana pun dan kartu kanji tidak bisa dinilai sama sekali. Sekarang antrean due untuk track
+ * aktif (kosakata + kanji) disajikan per sesi sesuai ukuran sesi di Pengaturan, dan tombol
+ * nilai menilai kartu yang benar-benar sedang ditampilkan lewat reviewCard.
+ */
+@Composable fun SrsReviewScreen(vm:AppViewModel, settings:Settings){
+ val srsAll by vm.srsAll.collectAsState(); val vocabAll by vm.vocabAll.collectAsState()
+ val kanjiJft by vm.kanjiJft.collectAsState(); val kanjiJlpt by vm.kanjiJlpt.collectAsState()
+ var sessionKey by remember{ mutableStateOf(0) }
+ var idx by remember{ mutableStateOf(0) }; var revealed by remember{ mutableStateOf(false) }
+ val totalDue = srsAll.count{ it.track==settings.track && it.dueEpoch<=System.currentTimeMillis() }
+ val session = remember(sessionKey, settings.track, settings.sessionSize){
+  val now = System.currentTimeMillis()
+  srsAll.filter{ it.track==settings.track && it.dueEpoch<=now }.sortedBy{ it.dueEpoch }.take(settings.sessionSize)
+ }
+ Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+  Text("SRS Jatuh Tempo — ${settings.track}", style=MaterialTheme.typography.titleMedium)
+  Text("Total jatuh tempo: $totalDue kartu • Sesi ini: ${session.size} kartu (maks ${settings.sessionSize})")
+  if(session.isEmpty()){
+   Text("Tidak ada kartu yang jatuh tempo saat ini. Semua antrean sudah bersih — kembali lagi nanti.")
+   Button(onClick={ sessionKey++; idx=0; revealed=false }){ Text("Periksa Lagi") }
+   return@Column
+  }
+  if(idx>=session.size){
+   Text("Sesi selesai! ${session.size} kartu sudah dinilai.", style=MaterialTheme.typography.titleMedium)
+   Button(onClick={ sessionKey++; idx=0; revealed=false }){ Text("Mulai Sesi Baru") }
+   return@Column
+  }
+  val card = session[idx]
+  val vocab = if(card.itemType=="vocab") vocabAll.firstOrNull{ it.id==card.itemId } else null
+  val kanji = if(card.itemType=="kanji") (kanjiJft+kanjiJlpt).firstOrNull{ it.id==card.itemId } else null
+  Card(Modifier.fillMaxWidth().clickable{ revealed=!revealed }){ Column(Modifier.padding(20.dp), verticalArrangement=Arrangement.spacedBy(8.dp)){
+   Text("Kartu ${idx+1}/${session.size} • ${if(card.itemType=="vocab") "Kosakata" else "Kanji"} • Diulang ${card.reps}x")
+   if(card.itemType=="vocab" && vocab!=null){
+    if(settings.showFurigana) Text(vocab.kana)
+    Text(vocab.japanese, fontSize=44.sp, fontWeight=FontWeight.Bold)
+    if(settings.showRomaji) Text(vocab.romaji)
+    if(revealed){ Text(vocab.meaningId, fontSize=26.sp, fontWeight=FontWeight.Bold); Text("Contoh: ${vocab.exampleJp}"); Text(vocab.exampleId) }
+   } else if(card.itemType=="kanji" && kanji!=null){
+    Text(kanji.character, fontSize=64.sp, fontWeight=FontWeight.Bold)
+    if(revealed){ Text("Arti: ${kanji.meaningId}", fontSize=24.sp, fontWeight=FontWeight.Bold); Text("On: ${kanji.onYomi} • Kun: ${kanji.kunYomi}"); Text("Contoh: ${kanji.examples}") }
+   } else {
+    Text("Kartu ini merujuk ke materi yang sudah tidak ada.")
+   }
+   if(!revealed) Text("Ketuk kartu untuk melihat jawaban")
+  } }
+  if(revealed || (vocab==null && kanji==null)){
+   Text("Nilai ingatanmu:")
+   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+    Button(onClick={ vm.reviewCard(card, Grade.AGAIN); idx++; revealed=false }){ Text("Lagi") }
+    Button(onClick={ vm.reviewCard(card, Grade.HARD); idx++; revealed=false }){ Text("Sulit") }
+    Button(onClick={ vm.reviewCard(card, Grade.GOOD); idx++; revealed=false }){ Text("Baik") }
+    Button(onClick={ vm.reviewCard(card, Grade.EASY); idx++; revealed=false }){ Text("Mudah") }
+   }
+  }
+ }
+}
+
+/**
+ * Penampil urutan goresan KanjiVG (perbaikan bug A8). Membaca berkas SVG KanjiVG asli yang
+ * dibundel di assets, menggambar goresan satu per satu sesuai urutannya. Menggantikan teks
+ * placeholder "Berkas SVG: ..." yang dulu ditampilkan mentah ke pengguna.
+ */
+@Composable fun KanjiStrokeViewer(sel:Kanji){
+ val ctx = LocalContext.current
+ var paths by remember(sel.id){ mutableStateOf<List<String>?>(null) }
+ LaunchedEffect(sel.id){
+  paths = withContext(Dispatchers.IO){
+   val asset = KanjiSvg.assetPath(sel.character) ?: sel.svgData.takeIf{ it.endsWith(".svg") }
+   if(asset==null) emptyList() else try {
+    ctx.assets.open(asset).bufferedReader().readText().let{ KanjiSvg.strokePaths(it) }
+   } catch(e: Exception){ emptyList() }
+  }
+ }
+ val strokes = paths
+ Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+  Text("Urutan goresan (KanjiVG):", fontWeight=FontWeight.Bold)
+  if(strokes==null){ Text("Memuat data goresan…"); return@Column }
+  if(strokes.isEmpty()){
+   Text("Data goresan tersedia untuk kanji tunggal. Untuk entri ini (${sel.character}), jumlah goresan menurut data: ${sel.strokeCount}.")
+   return@Column
+  }
+  var shown by remember(sel.id){ mutableStateOf(strokes.size) }
+  var playing by remember(sel.id){ mutableStateOf(false) }
+  LaunchedEffect(playing){
+   if(playing){ shown=0; while(shown<strokes.size){ delay(650); shown++ }; playing=false }
+  }
+  Text("Jumlah goresan: ${strokes.size} • Tampil: $shown")
+  val lineColor = MaterialTheme.colorScheme.onSurface
+  val accent = MaterialTheme.colorScheme.primary
+  Canvas(Modifier.size(220.dp)){
+   val s = size.width/109f
+   withTransform({ scale(s, s, androidx.compose.ui.geometry.Offset.Zero) }){
+    strokes.forEachIndexed{ i, d ->
+     if(i<shown){
+      val path = PathParser().parsePathString(d).toPath()
+      drawPath(path, color = if(i==shown-1 && shown<strokes.size) accent else lineColor, style = Stroke(width=3.4f))
+     }
+    }
+   }
+  }
+  Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+   OutlinedButton(onClick={ if(shown>0) shown-- }){ Text("Sebelumnya") }
+   Button(onClick={ if(shown<strokes.size) shown++ }){ Text("Goresan Berikutnya") }
+   Button(onClick={ playing=true }){ Text("Putar Urutan") }
+  }
  }
 }

@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.Flow
  @Query("SELECT * FROM vocab WHERE track=:track ORDER BY lesson,id") fun byTrack(track:String): Flow<List<Vocab>>
  @Query("SELECT * FROM vocab ORDER BY id") fun all(): Flow<List<Vocab>>
  @Query("SELECT * FROM vocab WHERE id IN (SELECT rowid FROM vocab_fts WHERE vocab_fts MATCH :q)") fun search(q:String): Flow<List<Vocab>>
+ // Pencarian LIKE (perbaikan bug A6): tidak bisa crash oleh sintaks FTS, mendukung potongan kata.
+ @Query("SELECT * FROM vocab WHERE japanese LIKE '%'||:t||'%' OR kana LIKE '%'||:t||'%' OR romaji LIKE '%'||:t||'%' OR meaningId LIKE '%'||:t||'%' ORDER BY id") fun likeSearch(t:String): Flow<List<Vocab>>
  @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun insertAll(items:List<Vocab>)
  @Query("SELECT COUNT(*) FROM vocab") suspend fun count(): Int
  @Query("SELECT * FROM vocab WHERE japanese LIKE '%'||:ch||'%' LIMIT 10") fun containing(ch:String): Flow<List<Vocab>>
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.Flow
  @Query("SELECT * FROM dialogue WHERE kind=:kind ORDER BY lesson,id") fun byKind(kind:String): Flow<List<Dialogue>>
  @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun insertAll(items:List<Dialogue>)
  @Query("SELECT COUNT(*) FROM dialogue") suspend fun count(): Int
+ @Query("SELECT COUNT(*) FROM dialogue WHERE track=:track AND kind=:kind") suspend fun countByTrackKind(track:String, kind:String): Int
 }
 @Dao interface CanDoDao {
  @Query("SELECT * FROM cando WHERE track=:track ORDER BY lesson,id") fun byTrack(track:String): Flow<List<CanDo>>
@@ -35,6 +38,7 @@ import kotlinx.coroutines.flow.Flow
  @Query("SELECT * FROM srs WHERE dueEpoch<=:now ORDER BY dueEpoch LIMIT :limit") fun due(now:Long, limit:Int): Flow<List<SrsCard>>
  @Query("SELECT * FROM srs ORDER BY id") fun all(): Flow<List<SrsCard>>
  @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun insertAll(items:List<SrsCard>)
+ @Insert suspend fun insert(item:SrsCard): Long
  @Update suspend fun update(card:SrsCard)
  @Query("SELECT COUNT(*) FROM srs") suspend fun count(): Int
 }
