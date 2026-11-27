@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.Flow
  @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun insertAll(items:List<Dialogue>)
  @Query("SELECT COUNT(*) FROM dialogue") suspend fun count(): Int
  @Query("SELECT COUNT(*) FROM dialogue WHERE track=:track AND kind=:kind") suspend fun countByTrackKind(track:String, kind:String): Int
+ @Query("SELECT COUNT(*) FROM dialogue WHERE lines LIKE :pat") suspend fun countLike(pat:String): Int
+ @Query("DELETE FROM dialogue") suspend fun deleteAll()
 }
 @Dao interface CanDoDao {
  @Query("SELECT * FROM cando WHERE track=:track ORDER BY lesson,id") fun byTrack(track:String): Flow<List<CanDo>>

@@ -18,21 +18,31 @@ class Repository(private val db: AppDatabase){
   * Dulu: teks mentah + "*" dikirim ke FTS MATCH — mengetik tanda kutip/kurung membuat
   * SQLiteException "malformed MATCH" (aplikasi bisa force-close), pencarian dua kata
   * selalu 0 hasil, dan potongan tengah kata Jepang tidak ketemu.
-  * Sekarang: teks dipecah jadi token alfanumerik/huruf Jepang, token pertama dipakai
-  * untuk kueri LIKE (substring, tanpa sintaks khusus yang bisa meledak), token sisanya
-  * wajib ikut cocok di salah satu field (logika AND antar kata).
+  * Sekarang: teks dipecah jadi token alfanumerik/huruf Jepang dan dicocokkan sebagai
+  * substring biasa di memori (tanpa sintaks khusus yang bisa meledak), lalu diberi skor
+  * per kata — lihat catatan review item 6 di dalam fungsi.
   */
  fun search(raw:String): Flow<List<Vocab>> {
   val tokens = tokenizeSearch(raw)
   if(tokens.isEmpty()) return flowOf(emptyList())
-  val first = tokens.first()
-  val rest = tokens.drop(1)
-  if(rest.isEmpty()) return db.vocab().likeSearch(first)
-  return db.vocab().likeSearch(first).map { list ->
-   list.filter { v ->
-    val fields = listOf(v.japanese, v.kana, v.romaji, v.meaningId)
-    rest.all { t -> fields.any { f -> f.contains(t, ignoreCase = true) } }
-   }
+  // Perbaikan review item 6: versi sebelumnya mewajibkan SEMUA kata kueri cocok di dalam
+  // SATU entri yang sama (AND), sehingga frasa alami seperti "air minum" menghasilkan
+  // 0 hasil (「air」 ada di entri 水, 「minum」 ada di entri 飲む). Sekarang hasil diberi
+  // skor: entri yang cocok dengan lebih banyak kata kueri tampil lebih dulu (kata di arti
+  // Bahasa Indonesia berbobot paling besar), tetapi entri yang cocok sebagian tetap tampil.
+  return db.vocab().all().map { list ->
+   list.mapNotNull { v ->
+    var score = 0
+    for(t in tokens){
+     score += when {
+      v.meaningId.contains(t, ignoreCase = true) -> 3
+      v.japanese.contains(t, ignoreCase = true) || v.kana.contains(t, ignoreCase = true) -> 2
+      v.romaji.contains(t, ignoreCase = true) -> 1
+      else -> 0
+     }
+    }
+    if(score > 0) v to score else null
+   }.sortedWith(compareByDescending<Pair<Vocab, Int>>{ it.second }.thenBy{ it.first.id }).map{ it.first }
   }
  }
 

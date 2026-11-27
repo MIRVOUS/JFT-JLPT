@@ -17,12 +17,19 @@ class TtsManager(ctx: Context){
   private set
  private val pending = mutableListOf<Pair<String, Float>>()
  private var uttSeq = 0
+ // Perbaikan review item 3: pada banyak perangkat, ucapan PERTAMA setelah mesin TTS menyala
+ // kehilangan awalnya (jalur audio belum siap) — kata pendek seperti わたし tinggal "shi".
+ // Karena itu ucapan pertama selalu didahului ucapan senyap singkat untuk memanaskan jalur
+ // audio; ucapan aslinya mengantre tepat sesudahnya sehingga awalnya tidak terpotong.
+ private var warmedUp = false
 
  init {
   tts = TextToSpeech(ctx){ status ->
    if(status == TextToSpeech.SUCCESS){
     tts?.language = Locale.JAPAN
     ready = true
+    // Panaskan mesin sejak awal, sebelum pengguna menekan tombol apa pun.
+    tts?.playSilentUtterance(200, TextToSpeech.QUEUE_FLUSH, "warmup_init")
     val queued = pending.toList(); pending.clear()
     queued.forEachIndexed { i, (text, speed) -> enqueue(text, speed, i == 0) }
    }
@@ -32,6 +39,12 @@ class TtsManager(ctx: Context){
  private fun enqueue(text: String, speed: Float, flush: Boolean){
   val engine = tts ?: return
   engine.setSpeechRate(speed)
+  if(!warmedUp){
+   warmedUp = true
+   engine.playSilentUtterance(250, TextToSpeech.QUEUE_FLUSH, "warmup")
+   engine.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), "utt_${uttSeq++}")
+   return
+  }
   val mode = if(flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
   engine.speak(text, mode, Bundle(), "utt_${uttSeq++}")
  }

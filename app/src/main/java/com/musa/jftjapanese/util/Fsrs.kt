@@ -14,4 +14,14 @@ object Fsrs {
   }
   return card
  }
+ /** Label pratinjau: kapan kartu ini akan muncul lagi bila dinilai dengan [grade]. Tidak mengubah kartu asli. */
+ fun previewLabel(card:SrsCard, grade:Grade, now:Long=System.currentTimeMillis()): String {
+  val probe = review(card.copy(), grade, now)
+  val ms = probe.dueEpoch - now
+  return when {
+   ms < 60*60*1000L -> "${maxOf(1L, ms/60000)} menit"
+   ms < 86400000L -> "${maxOf(1L, ms/3600000)} jam"
+   else -> { val d = ms/86400000.0; if(d % 1.0 == 0.0) "${d.toInt()} hari" else "%.1f hari".format(d).replace('.', ',') }
+  }
+ }
 }

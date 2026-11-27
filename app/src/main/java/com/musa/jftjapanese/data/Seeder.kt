@@ -30,6 +30,11 @@ object Seeder {
    db.grammar().insertAll(grammar + jlptGrammar + upperGrammar)
   }
   if (db.cando().count() == 0) db.cando().insertAll(buildCanDos())
+  // Refresh konten (review 1-2): instalasi lama masih menyimpan dialog/bacaan/menyimak hasil
+  // templat lama. Tabel dialogue tidak terhubung ke progres/SRS pengguna, jadi aman diganti
+  // seluruhnya bila pola templat lama masih ditemukan. Data lain tidak disentuh.
+  val staleMarkers = listOf("%についてのお知らせです%", "%の時間です。準備してください%", "%A|すみません%", "%時間と場所を確認してください%")
+  if (staleMarkers.any { db.dialogue().countLike(it) > 0 }) db.dialogue().deleteAll()
   if (db.dialogue().count() == 0) db.dialogue().insertAll(buildDialogues(jftVocab))
   // Top-up JLPT (perbaikan bug A2): versi lama hanya menyalin dialog ke JLPT, sehingga
   // Bacaan/Menyimak/Tempat Kerja JLPT kosong. Instalasi lama tabelnya tidak kosong,
@@ -143,38 +148,19 @@ object Seeder {
   return out
  }
  private fun buildDialogues(vocab: List<Vocab>): List<Dialogue> {
+  // Perbaikan konten review 1-2: dialog/bacaan/menyimak/tempat kerja sekarang memakai naskah
+  // asli per pelajaran dari LessonContent (ditulis khusus per topik), bukan templat berulang.
   val out = mutableListOf<Dialogue>()
   SeedData.lessons.forEachIndexed { i, (title, cat, stmt) ->
-   val lesson = i+1; val words = vocab.filter{ it.lesson==lesson }.take(3)
-   val w1 = words.getOrNull(0); val w2 = words.getOrNull(1)
-   val lines = listOf(
-    "A|すみません、${w1?.japanese ?: "日本語"}はどういう意味ですか。|sumimasen, ${w1?.romaji ?: "nihongo"} wa dou iu imi desu ka|Permisi, apa arti \"${w1?.meaningId ?: "bahasa Jepang"}\"?",
-    "B|それは「${w1?.meaningId ?: "bahasa Jepang"}」という意味です。|sore wa \"${w1?.meaningId ?: ""}\" to iu imi desu|Itu artinya \"${w1?.meaningId ?: "bahasa Jepang"}\".",
-    "A|ありがとうございます。${w2?.japanese ?: ""}も教えてください。|arigatou gozaimasu. ${w2?.romaji ?: ""} mo oshiete kudasai|Terima kasih. Tolong ajari juga \"${w2?.meaningId ?: ""}\".",
-    "B|いいですよ。一緒に練習しましょう。|ii desu yo. issho ni renshuu shimashou|Boleh. Ayo berlatih bersama.",
-    "A|はい、よろしくお願いします。|hai, yoroshiku onegai shimasu|Baik, mohon bantuannya."
-   ).joinToString("\n")
-   out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="dialogue", title="Dialog: $title", canDo=stmt, lines=lines)
-   // Format 4 kolom yang sama seperti dialog: Pembicara|Jepang|Romaji|Indonesia (perbaikan bug A1;
-   // format lama hanya 3 kolom sehingga tidak pernah lolos filter tampilan dan kartunya kosong).
-   val reading = listOf(
-    "担当|お知らせです。時間と場所を確認してください。|oshirase desu. jikan to basho wo kakunin shite kudasai.|Ini pengumuman tentang $title. Tolong periksa waktu dan tempatnya.",
-    "担当|分からないことがあれば、連絡してください。|wakaranai koto ga areba, renraku shite kudasai.|Jika ada yang tidak dimengerti, silakan hubungi kami."
-   ).joinToString("\n")
-   out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="reading", title="Bacaan: $title", canDo=stmt, lines=reading)
-   val listening = listOf(
-    "アナウンス|みなさん、時間です。準備してください。|minasan, jikan desu. junbi shite kudasai.|Hadirin sekalian, sudah waktunya: $title. Mohon bersiap."
-   ).joinToString("\n")
-   out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="listening", title="Menyimak: $title", canDo=stmt, lines=listening)
-   if (cat=="Working") {
-    val workLines = listOf(
-     "上司|おはようございます。今日の作業を確認します。|ohayou gozaimasu. kyou no sagyou wo kakunin shimasu|Selamat pagi. Kita periksa pekerjaan hari ini.",
-     "上司|まず、安全を確認してください。ヘルメットをかぶってください。|mazu anzen wo kakunin shite kudasai. herumetto wo kabutte kudasai|Pertama, periksa keselamatan. Pakailah helm.",
-     "私|分かりました。終わったら報告します。|wakarimashita. owattara houkoku shimasu|Baik, saya mengerti. Setelah selesai saya akan melapor.",
-     "上司|危ないときは、すぐ機械を止めて連絡してください。|abunai toki wa sugu kikai wo tomete renraku shite kudasai|Kalau berbahaya, segera hentikan mesin dan hubungi saya.",
-     "私|はい、注意します。|hai, chuui shimasu|Baik, saya akan berhati-hati."
-    ).joinToString("\n")
-    out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="workplace", title="Tempat Kerja: $title", canDo=stmt, lines=workLines)
+   val lesson = i+1
+   val script = LessonContent.scripts.firstOrNull { it.lesson == lesson }
+   if (script != null) {
+    out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="dialogue", title="Dialog: $title", canDo=stmt, lines=script.dialogue)
+    out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="reading", title="Bacaan: $title", canDo=stmt, lines=script.reading)
+    out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="listening", title="Menyimak: $title", canDo=stmt, lines=script.listening)
+    if (cat=="Working" && script.workplace != null) {
+     out += Dialogue(track="JFT", level=levelForLesson(lesson), lesson=lesson, kind="workplace", title="Tempat Kerja: $title", canDo=stmt, lines=script.workplace)
+    }
    }
   }
   // Salinan JLPT memakai mesin & layar yang sama (kualitas sama, hanya track/level berbeda).

@@ -27,6 +27,7 @@ import com.musa.jftjapanese.data.*
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import com.musa.jftjapanese.util.Fsrs
 import com.musa.jftjapanese.util.Grade
 import com.musa.jftjapanese.util.KanjiSvg
 import com.musa.jftjapanese.util.TtsManager
@@ -104,10 +105,12 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
  val settings by vm.settings.collectAsState()
  val ctx = LocalContext.current; val tts = remember{ TtsManager(ctx) }
  DisposableEffect(Unit){ onDispose{ tts.shutdown() } }
- var mode by remember{ mutableStateOf(LearnMode.FLASH) }
+ // Mode terakhir disimpan persisten (review item 4): kembali ke tab Belajar membuka mode yang sama.
+ val scope = rememberCoroutineScope()
+ val mode = runCatching{ LearnMode.valueOf(settings.learnMode) }.getOrDefault(LearnMode.FLASH)
  Column(Modifier.fillMaxSize().padding(12.dp)){
   LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)){ items(LearnMode.values().toList()){ m ->
-   FilterChip(selected = mode==m, onClick = { mode=m }, label = { Text(when(m){LearnMode.SRS->"SRS Jatuh Tempo";LearnMode.KANA->"Kana";LearnMode.FLASH->"Kartu";LearnMode.KANJI->"Kanji";LearnMode.GRAMMAR->"Tata Bahasa";LearnMode.DIALOGUE->"Dialog";LearnMode.WORKPLACE->"Tempat Kerja";LearnMode.READING->"Bacaan";LearnMode.LISTENING->"Menyimak"}) })
+   FilterChip(selected = mode==m, onClick = { scope.launch{ vm.store.setLearnMode(m.name) } }, label = { Text(when(m){LearnMode.SRS->"SRS Jatuh Tempo";LearnMode.KANA->"Kana";LearnMode.FLASH->"Kartu";LearnMode.KANJI->"Kanji";LearnMode.GRAMMAR->"Tata Bahasa";LearnMode.DIALOGUE->"Dialog";LearnMode.WORKPLACE->"Tempat Kerja";LearnMode.READING->"Bacaan";LearnMode.LISTENING->"Menyimak"}) })
   } }
   Spacer(Modifier.height(8.dp))
   when(mode){ LearnMode.SRS->SrsReviewScreen(vm, settings); LearnMode.KANA->KanaTrainer(tts, settings); LearnMode.FLASH->Flashcards(vm, settings, tts)
@@ -134,15 +137,20 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
 }
 @Composable fun Flashcards(vm:AppViewModel, settings:Settings, tts:TtsManager){
  val vocabAll by vm.vocabAll.collectAsState()
- var deck by remember{ mutableStateOf<String?>(null) }; var level by remember{ mutableStateOf<String?>(null) }
- var idx by remember{ mutableStateOf(0) }; var flipped by remember{ mutableStateOf(false) }
+ // Posisi kartu (deck/level/indeks) dibaca dari DataStore, bukan remember (review item 4):
+ // pindah tab atau menutup aplikasi tidak lagi mengembalikan posisi ke kartu 1.
+ val scope = rememberCoroutineScope()
+ val deck: String? = settings.flashDeck.ifEmpty{ null }; val level: String? = settings.flashLevel.ifEmpty{ null }
+ val idx = settings.flashIdx
+ var flipped by remember{ mutableStateOf(false) }
+ fun saveFlash(d:String?, l:String?, i:Int){ scope.launch{ vm.store.setFlash(d?:"", l?:"", i) } }
  val poolAll = vocabAll.filter{ it.track==settings.track && (deck==null || it.deck==deck) && (level==null || it.level==level) }
  val dueLimit = settings.sessionSize
  val pool = poolAll.take(500)
  Column{ Text("Kartu Kosakata — ${settings.track}", style=MaterialTheme.typography.titleMedium)
-  LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){ item{ FilterChip(selected=deck==null, onClick={deck=null; idx=0}, label={Text("Semua Deck")}) }
-   items(SeedData.decks){ d -> FilterChip(selected=deck==d, onClick={deck=d; idx=0}, label={Text(d)}) } }
-  LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){ items(listOf("A1","A2.1","A2.2","N5","N4","N3","N2","N1")){ l -> FilterChip(selected=level==l, onClick={level=if(level==l) null else l; idx=0}, label={Text(l)}) } }
+  LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){ item{ FilterChip(selected=deck==null, onClick={ saveFlash(null, level, 0); flipped=false }, label={Text("Semua Deck")}) }
+   items(SeedData.decks){ d -> FilterChip(selected=deck==d, onClick={ saveFlash(d, level, 0); flipped=false }, label={Text(d)}) } }
+  LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){ items(listOf("A1","A2.1","A2.2","N5","N4","N3","N2","N1")){ l -> FilterChip(selected=level==l, onClick={ saveFlash(deck, if(level==l) null else l, 0); flipped=false }, label={Text(l)}) } }
   if(pool.isEmpty()){ Text("Belum ada kartu untuk filter ini. Pilih deck/level lain.") ; return@Column }
   val v = pool[idx % pool.size]
   Card(Modifier.fillMaxWidth().clickable{ flipped=!flipped }){ Column(Modifier.padding(20.dp), verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -151,15 +159,15 @@ fun AppViewModel.viewModelScopeLaunchTrack(t:String){ kotlinx.coroutines.Corouti
    else { Text(v.meaningId, fontSize=28.sp, fontWeight=FontWeight.Bold); Text("Contoh: ${v.exampleJp}"); if(settings.showRomaji) Text(v.exampleRomaji); Text(v.exampleId) }
   } }
   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-   OutlinedButton(onClick={ if(idx>0) idx--; flipped=false }){ Text("Sebelumnya") }
+   OutlinedButton(onClick={ if(idx>0) saveFlash(deck, level, idx-1); flipped=false }){ Text("Sebelumnya") }
    Button(onClick={ tts.speak(v.japanese, settings.ttsSpeed) }){ Icon(Icons.Default.VolumeUp,null); Text("Dengar") }
-   Button(onClick={ idx++; flipped=false }){ Text("Berikutnya") } }
+   Button(onClick={ saveFlash(deck, level, idx+1); flipped=false }){ Text("Berikutnya") } }
   Text("Nilai ingatanmu (SRS FSRS-like):")
   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-   Button(onClick={ vm.reviewVocab(v, Grade.AGAIN); idx++; flipped=false }){ Text("Lagi") }
-   Button(onClick={ vm.reviewVocab(v, Grade.HARD); idx++; flipped=false }){ Text("Sulit") }
-   Button(onClick={ vm.reviewVocab(v, Grade.GOOD); idx++; flipped=false }){ Text("Baik") }
-   Button(onClick={ vm.reviewVocab(v, Grade.EASY); idx++; flipped=false }){ Text("Mudah") } }
+   Button(onClick={ vm.reviewVocab(v, Grade.AGAIN); saveFlash(deck, level, idx+1); flipped=false }){ Text("Lagi") }
+   Button(onClick={ vm.reviewVocab(v, Grade.HARD); saveFlash(deck, level, idx+1); flipped=false }){ Text("Sulit") }
+   Button(onClick={ vm.reviewVocab(v, Grade.GOOD); saveFlash(deck, level, idx+1); flipped=false }){ Text("Baik") }
+   Button(onClick={ vm.reviewVocab(v, Grade.EASY); saveFlash(deck, level, idx+1); flipped=false }){ Text("Mudah") } }
  }
 }
 @Composable fun KanjiSection(vm:AppViewModel, settings:Settings, tts:TtsManager){
@@ -326,7 +334,7 @@ fun buildGrammarQuestions(pool:List<Grammar>, count:Int, seed:Int): List<QuizQ> 
  var q by remember{ mutableStateOf("") }
  val results by vm.search(q).collectAsState(initial=emptyList())
  Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement=Arrangement.spacedBy(8.dp)){
-  Text("Pencarian (Room FTS)", style=MaterialTheme.typography.titleLarge)
+  Text("Pencarian Kosakata", style=MaterialTheme.typography.titleLarge)
   OutlinedTextField(value=q, onValueChange={q=it}, label={Text("Cari Jepang, kana, romaji, atau arti Indonesia")}, modifier=Modifier.fillMaxWidth())
   Text("${results.size} hasil")
   LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){ items(results.take(100)){ v -> Card(Modifier.fillMaxWidth()){ Column(Modifier.padding(12.dp)){
@@ -369,22 +377,44 @@ fun buildGrammarQuestions(pool:List<Grammar>, count:Int, seed:Int): List<QuizQ> 
  val kanjiJft by vm.kanjiJft.collectAsState(); val kanjiJlpt by vm.kanjiJlpt.collectAsState()
  var sessionKey by remember{ mutableStateOf(0) }
  var idx by remember{ mutableStateOf(0) }; var revealed by remember{ mutableStateOf(false) }
- val totalDue = srsAll.count{ it.track==settings.track && it.dueEpoch<=System.currentTimeMillis() }
- val session = remember(sessionKey, settings.track, settings.sessionSize){
-  val now = System.currentTimeMillis()
-  srsAll.filter{ it.track==settings.track && it.dueEpoch<=now }.sortedBy{ it.dueEpoch }.take(settings.sessionSize)
+ // Umpan balik penilaian terakhir (review item 5): pengguna harus MELIHAT akibat tiap tombol.
+ var lastMsg by remember{ mutableStateOf("") }
+ val nowMs = System.currentTimeMillis()
+ val totalDue = srsAll.count{ it.track==settings.track && it.dueEpoch<=nowMs }
+ val reviewDue = srsAll.count{ it.track==settings.track && it.dueEpoch<=nowMs && it.reps>0 }
+ val newDue = totalDue - reviewDue
+ // Sesi adalah daftar yang bisa berubah: kartu "Lagi" ditambahkan kembali ke akhir sesi
+ // sehingga muncul lagi di sesi yang sama, seperti SRS pada umumnya.
+ var session by remember(sessionKey, settings.track, settings.sessionSize, srsAll.isNotEmpty()){
+  mutableStateOf(
+   if(srsAll.isEmpty()) emptyList()
+   else {
+    val due = srsAll.filter{ it.track==settings.track && it.dueEpoch<=System.currentTimeMillis() }
+    // Kartu ulangan (sudah pernah dipelajari) didahulukan, baru kartu baru.
+    (due.filter{ it.reps>0 }.sortedBy{ it.dueEpoch } + due.filter{ it.reps==0 }.sortedBy{ it.dueEpoch }).take(settings.sessionSize)
+   })
+ }
+ fun gradeLabel(g:Grade) = when(g){ Grade.AGAIN->"Lagi"; Grade.HARD->"Sulit"; Grade.GOOD->"Baik"; Grade.EASY->"Mudah" }
+ fun gradeCurrent(card:SrsCard, g:Grade){
+  val label = Fsrs.previewLabel(card, g)
+  vm.reviewCard(card, g)
+  lastMsg = if(g==Grade.AGAIN) "Dinilai \"Lagi\" — kartu ini muncul lagi di akhir sesi ini (±$label)."
+            else "Dinilai \"${gradeLabel(g)}\" — kartu ini muncul lagi dalam $label."
+  if(g==Grade.AGAIN) session = session + card.copy(reps = card.reps + 1)
+  idx++; revealed=false
  }
  Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
   Text("SRS Jatuh Tempo — ${settings.track}", style=MaterialTheme.typography.titleMedium)
-  Text("Total jatuh tempo: $totalDue kartu • Sesi ini: ${session.size} kartu (maks ${settings.sessionSize})")
+  Text("Jatuh tempo: $totalDue kartu (ulangan: $reviewDue • baru: $newDue) • Sesi ini: ${session.size} kartu")
+  if(lastMsg.isNotBlank()) Card(Modifier.fillMaxWidth()){ Text(lastMsg, Modifier.padding(12.dp), fontWeight=FontWeight.Bold) }
   if(session.isEmpty()){
    Text("Tidak ada kartu yang jatuh tempo saat ini. Semua antrean sudah bersih — kembali lagi nanti.")
-   Button(onClick={ sessionKey++; idx=0; revealed=false }){ Text("Periksa Lagi") }
+   Button(onClick={ sessionKey++; idx=0; revealed=false; lastMsg="" }){ Text("Periksa Lagi") }
    return@Column
   }
   if(idx>=session.size){
    Text("Sesi selesai! ${session.size} kartu sudah dinilai.", style=MaterialTheme.typography.titleMedium)
-   Button(onClick={ sessionKey++; idx=0; revealed=false }){ Text("Mulai Sesi Baru") }
+   Button(onClick={ sessionKey++; idx=0; revealed=false; lastMsg="" }){ Text("Mulai Sesi Baru") }
    return@Column
   }
   val card = session[idx]
@@ -406,12 +436,16 @@ fun buildGrammarQuestions(pool:List<Grammar>, count:Int, seed:Int): List<QuizQ> 
    if(!revealed) Text("Ketuk kartu untuk melihat jawaban")
   } }
   if(revealed || (vocab==null && kanji==null)){
-   Text("Nilai ingatanmu:")
+   Text("Nilai ingatanmu — angka di bawah tombol adalah kapan kartu muncul lagi:")
    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-    Button(onClick={ vm.reviewCard(card, Grade.AGAIN); idx++; revealed=false }){ Text("Lagi") }
-    Button(onClick={ vm.reviewCard(card, Grade.HARD); idx++; revealed=false }){ Text("Sulit") }
-    Button(onClick={ vm.reviewCard(card, Grade.GOOD); idx++; revealed=false }){ Text("Baik") }
-    Button(onClick={ vm.reviewCard(card, Grade.EASY); idx++; revealed=false }){ Text("Mudah") }
+    listOf(Grade.AGAIN, Grade.HARD, Grade.GOOD, Grade.EASY).forEach{ g ->
+     Button(onClick={ gradeCurrent(card, g) }, modifier=Modifier.weight(1f), contentPadding=PaddingValues(horizontal=2.dp, vertical=8.dp)){
+      Column(horizontalAlignment=androidx.compose.ui.Alignment.CenterHorizontally){
+       Text(gradeLabel(g), fontSize=14.sp)
+       Text(Fsrs.previewLabel(card, g), fontSize=10.sp)
+      }
+     }
+    }
    }
   }
  }
@@ -460,10 +494,13 @@ fun buildGrammarQuestions(pool:List<Grammar>, count:Int, seed:Int): List<QuizQ> 
     }
    }
   }
-  Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-   OutlinedButton(onClick={ if(shown>0) shown-- }){ Text("Sebelumnya") }
-   Button(onClick={ if(shown<strokes.size) shown++ }){ Text("Goresan Berikutnya") }
-   Button(onClick={ playing=true }){ Text("Putar Urutan") }
+  // Tata letak dua baris (review item 8): tiga tombol sebaris membuat label "Putar Urutan"
+  // patah vertikal di layar sempit. Sekarang Sebelumnya/Berikutnya berbagi baris dengan
+  // lebar sama, dan Putar Urutan selebar layar di bawahnya.
+  Row(horizontalArrangement=Arrangement.spacedBy(6.dp), modifier=Modifier.fillMaxWidth()){
+   OutlinedButton(onClick={ if(shown>0) shown-- }, modifier=Modifier.weight(1f)){ Text("Sebelumnya", maxLines=1) }
+   Button(onClick={ if(shown<strokes.size) shown++ }, modifier=Modifier.weight(1f)){ Text("Berikutnya", maxLines=1) }
   }
+  Button(onClick={ playing=true }, modifier=Modifier.fillMaxWidth()){ Text("Putar Urutan", maxLines=1) }
  }
 }
